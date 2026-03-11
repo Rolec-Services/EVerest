@@ -19,7 +19,24 @@
 #include <evse_security/certificate/x509_wrapper.hpp>
 #include <evse_security/utils/evse_filesystem.hpp>
 
+#ifdef USING_CUSTOM_PROVIDER
+#include <evse_security/crypto/openssl/openssl_pkcs11_helper.hpp>
+#endif
+
 namespace evse_security {
+
+namespace {
+
+/// @brief Delete an HSM key if the key file is a .tkey (PKCS#11 URI PEM).
+/// On non-USING_CUSTOM_PROVIDER builds, this is a no-op.
+/// @param key_path Path to the key file
+void delete_hsm_key_for_path([[maybe_unused]] const fs::path& key_path) {
+#ifdef USING_CUSTOM_PROVIDER
+    PKCS11Helper::delete_hsm_key_if_tkey(key_path);
+#endif
+}
+
+} // namespace
 
 namespace {
 InstallCertificateResult to_install_certificate_result(CertificateValidationResult error) {
@@ -319,14 +336,16 @@ EvseSecurity::EvseSecurity(const FilePaths& file_paths, const std::optional<std:
                            const std::optional<std::uintmax_t>& max_fs_usage_bytes,
                            const std::optional<std::uintmax_t>& max_fs_certificate_store_entries,
                            const std::optional<std::chrono::seconds>& csr_expiry,
-                           const std::optional<std::chrono::seconds>& garbage_collect_time) :
+                           const std::optional<std::chrono::seconds>& garbage_collect_time,
+                           const std::optional<std::uintmax_t>& max_hsm_key_entries) :
     private_key_password(private_key_password),
     directories(file_paths.directories),
     links(file_paths.links),
-    max_fs_usage_bytes(max_fs_usage_bytes.value_or(DEFAULT_MAX_FILESYSTEM_SIZE)),
+    max_fs_usage_bytes(max_fs_usage_bytes.value_or(0)),
     max_fs_certificate_store_entries(max_fs_certificate_store_entries.value_or(DEFAULT_MAX_CERTIFICATE_ENTRIES)),
     csr_expiry(csr_expiry.value_or(DEFAULT_CSR_EXPIRY)),
-    garbage_collect_time(garbage_collect_time.value_or(DEFAULT_GARBAGE_COLLECT_TIME)) {
+    garbage_collect_time(garbage_collect_time.value_or(DEFAULT_GARBAGE_COLLECT_TIME)),
+    max_hsm_key_entries(max_hsm_key_entries.value_or(DEFAULT_MAX_HSM_KEY_ENTRIES)) {
     static_assert(sizeof(std::uint8_t) == 1, "uint8_t not equal to 1 byte!");
 
     const std::vector<fs::path> dirs = {
@@ -383,6 +402,15 @@ EvseSecurity::EvseSecurity(const FilePaths& file_paths, const std::optional<std:
             }
         }
     }
+
+    // On startup, delete any HSM private keys that have no corresponding .tkey file on disk.
+    // This recovers from the crash window between generate_key_in_hsm() succeeding and
+    // write_pkcs11_uri_pem_file() writing the .tkey file — a scenario that is otherwise
+    // invisible to all filesystem-driven GC logic.
+#ifdef USING_CUSTOM_PROVIDER
+    PKCS11Helper::delete_hsm_orphaned_keys(
+        {this->directories.csms_leaf_key_directory, this->directories.secc_leaf_key_directory});
+#endif
 
     // Start GC timer
     garbage_collect_timer.interval([this]() { this->garbage_collect(); }, this->garbage_collect_time);
@@ -636,13 +664,45 @@ DeleteResult EvseSecurity::delete_certificate(const CertificateHashData& certifi
 
                     // Clear certificate additional data, key and OCSP
                     if (false == failed_to_write) {
-                        // Collect keys of deleted certificates and OCSP data
-                        auto key_path = get_private_key_path_of_certificate(deleted_leaf, leaf_certificate_key,
-                                                                            this->private_key_password);
-
-                        if (key_path.has_value()) {
-                            EVLOG_info << "Deleted key of leaf certificate: " << deleted_leaf.get_common_name();
-                            filesystem_utils::delete_file(key_path.value());
+                        // Find and delete the private key for this certificate.
+                        // Check for key files (.key / .tkey) by name first to avoid noisy
+                        // error logs from get_private_key_path_of_certificate() when the key
+                        // doesn't exist (e.g., intermediate CA certs, or keys already cleaned up).
+                        bool found_key = false;
+                        if (deleted_leaf.get_file().has_value()) {
+                            for (const auto& ext : {KEY_EXTENSION, CUSTOM_KEY_EXTENSION}) {
+                                fs::path candidate = deleted_leaf.get_file().value();
+                                candidate.replace_extension(ext);
+                                if (fs::exists(candidate)) {
+                                    EVLOG_info << "Deleted key of leaf certificate: " << deleted_leaf.get_common_name();
+                                    delete_hsm_key_for_path(candidate);
+                                    filesystem_utils::delete_file(candidate);
+                                    found_key = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!found_key) {
+                            // Also try the key directory with the cert's filename stem
+                            // (keys may be stored in a separate directory from certs)
+                            if (deleted_leaf.get_file().has_value()) {
+                                for (const auto& ext : {KEY_EXTENSION, CUSTOM_KEY_EXTENSION}) {
+                                    fs::path candidate = leaf_certificate_key / deleted_leaf.get_file().value().stem();
+                                    candidate.replace_extension(ext);
+                                    if (fs::exists(candidate)) {
+                                        EVLOG_info << "Deleted key of leaf certificate: "
+                                                   << deleted_leaf.get_common_name();
+                                        delete_hsm_key_for_path(candidate);
+                                        filesystem_utils::delete_file(candidate);
+                                        found_key = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (!found_key) {
+                            EVLOG_info << "No private key file found for certificate: "
+                                       << deleted_leaf.get_common_name() << " (CA cert or already cleaned up)";
                         }
 
                         // NOTE: Deletes the OCSP only of the leaf since the intermediates being used by
@@ -661,7 +721,7 @@ DeleteResult EvseSecurity::delete_certificate(const CertificateHashData& certifi
 
             return true;
         }); // End for each chain
-    }       // End for each leaf directory
+    } // End for each leaf directory
 
     if (!found_certificate) {
         response.result = DeleteCertificateResult::NotFound;
@@ -713,6 +773,9 @@ InstallCertificateResult EvseSecurity::update_leaf_certificate(const std::string
         // and used once valid
         const auto result = this->verify_certificate_internal(certificate_chain, {certificate_type}, true);
         if (result != CertificateValidationResult::Valid) {
+            EVLOG_error << "Leaf certificate verification failed during update_leaf_certificate: "
+                        << "result=" << static_cast<int>(result) << " for type "
+                        << conversions::leaf_certificate_type_to_string(certificate_type);
             return to_install_certificate_result(result);
         }
 
@@ -772,8 +835,95 @@ InstallCertificateResult EvseSecurity::update_leaf_certificate(const std::string
                 }
             }
 
-            // TODO(ioan): properly rename key path here for fast retrieval
-            // @see 'get_private_key_path_of_certificate' and 'get_certificate_path_of_key'
+            // Rename the private key file to share the same stem as the cert file,
+            // so that filename-based key lookups (pre-generation orphan cleanup,
+            // get_private_key_path_of_certificate fast path, old-cert cleanup below)
+            // can correctly associate keys with their certificates.
+            {
+                const fs::path new_key_path =
+                    key_path / (file_path.stem().string() + private_key_path.extension().string());
+                if (new_key_path != private_key_path) {
+                    try {
+                        fs::rename(private_key_path, new_key_path);
+                        EVLOG_info << "Renamed key to match cert: " << private_key_path.filename() << " -> "
+                                   << new_key_path.filename();
+                    } catch (const fs::filesystem_error& e) {
+                        EVLOG_warning << "Could not rename key to match cert: " << e.what();
+                    }
+                }
+            }
+
+            // Clean up old certificates from the same trust chain (same root CA).
+            // Per ISO 15118 / auditor requirements: shall not store more than one
+            // leaf cert + key from the same V2G root at the same time.
+            try {
+                CaCertificateType root_type =
+                    (certificate_type == LeafCertificateType::CSMS) ? CaCertificateType::CSMS : CaCertificateType::V2G;
+                const fs::path root_dir = ca_bundle_path_map[root_type];
+                X509CertificateBundle root_bundle(root_dir, EncodingFormat::PEM);
+                X509CertificateBundle all_leafs(cert_path, EncodingFormat::PEM);
+
+                auto hierarchy = X509CertificateHierarchy::build_hierarchy(root_bundle.split(), all_leafs.split());
+
+                // Find the root CA that issued the new leaf certificate
+                auto new_leaf_root = hierarchy.find_certificate_root(leaf_certificate);
+
+                if (new_leaf_root.has_value()) {
+                    // Scan for other leaf certs from the same root and delete them
+                    all_leafs.for_each_chain([&](const fs::path& existing_file, const std::vector<X509Wrapper>& chain) {
+                        if (chain.empty()) {
+                            return true;
+                        }
+
+                        const auto& existing_leaf = chain[0];
+
+                        // Skip the certificate we just installed
+                        if (existing_leaf == leaf_certificate) {
+                            return true;
+                        }
+
+                        // Check if this cert chains to the same root CA by certificate
+                        // identity (DER comparison), not by Common Name — distinct root
+                        // CAs may share a CN (e.g. during root CA rotation).
+                        auto existing_root = hierarchy.find_certificate_root(existing_leaf);
+                        if (existing_root.has_value() && existing_root.value() == new_leaf_root.value()) {
+
+                            EVLOG_info << "Deleting old leaf cert from same root: " << existing_file;
+
+                            // Try to find and delete the old cert's private key.
+                            // Check for both .key and .tkey files by name before calling
+                            // get_private_key_path_of_certificate() — if neither exists,
+                            // the key was already cleaned up (e.g., by pre-generation
+                            // orphan cleanup) and we can skip silently.
+                            bool found_old_key = false;
+                            if (existing_leaf.get_file().has_value()) {
+                                for (const auto& ext : {KEY_EXTENSION, CUSTOM_KEY_EXTENSION}) {
+                                    fs::path candidate = existing_leaf.get_file().value();
+                                    candidate.replace_extension(ext);
+                                    if (fs::exists(candidate)) {
+                                        EVLOG_info << "Deleting old private key: " << candidate;
+                                        delete_hsm_key_for_path(candidate);
+                                        filesystem_utils::delete_file(candidate);
+                                        found_old_key = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!found_old_key) {
+                                EVLOG_info << "No private key file found for old cert (already cleaned up)";
+                            }
+
+                            // Delete the old certificate file
+                            filesystem_utils::delete_file(existing_file);
+                        }
+
+                        return true; // continue iterating
+                    });
+                }
+            } catch (const std::exception& e) {
+                // Non-fatal: failure to clean up old certs shouldn't block installation
+                EVLOG_warning << "Failed to clean up old leaf certificates: " << e.what();
+            }
 
             return InstallCertificateResult::Accepted;
         }
@@ -1189,7 +1339,7 @@ void EvseSecurity::update_ocsp_cache(const CertificateHashData& certificate_hash
 
         // If we already have the hash, over-write, else create a new one
         try {
-            // Find the certificates, can me multiple if we have SUBcas in multiple bundles
+            // Find the certificates, can be multiple if we have SUBcas in multiple bundles
             const std::vector<X509Wrapper> certs =
                 certificate_hierarchy.find_certificates_multi(certificate_hash_data, true);
 
@@ -1316,7 +1466,43 @@ bool EvseSecurity::is_ca_certificate_installed_internal(CaCertificateType certif
 }
 
 void EvseSecurity::certificate_signing_request_failed(const std::string& csr, LeafCertificateType certificate_type) {
-    // TODO(ioan): delete the pairing key of the CSR
+    const std::lock_guard<std::mutex> guard(EvseSecurity::security_mutex);
+
+    EVLOG_info << "CSR failed for: " << conversions::leaf_certificate_type_to_string(certificate_type)
+               << ", cleaning up associated private key(s)";
+
+    // Determine the key directory for this certificate type
+    fs::path key_dir;
+    if (certificate_type == LeafCertificateType::CSMS) {
+        key_dir = this->directories.csms_leaf_key_directory;
+    } else if (certificate_type == LeafCertificateType::V2G) {
+        key_dir = this->directories.secc_leaf_key_directory;
+    } else {
+        EVLOG_warning << "CSR failed for unsupported certificate type";
+        return;
+    }
+
+    // Delete all orphan keys in managed_csr that belong to this certificate type's key directory.
+    // A failed CSR means the key will never be paired with a certificate, so it can be cleaned up
+    // immediately rather than waiting for GC.
+    for (auto it = managed_csr.begin(); it != managed_csr.end();) {
+        const fs::path& key_path = it->first;
+
+        // Only delete keys that belong to this certificate type's directory
+        if (key_path.parent_path() == key_dir) {
+            EVLOG_info << "Deleting orphaned key from failed CSR: " << key_path;
+
+            // Delete the HSM key object if applicable
+            delete_hsm_key_for_path(key_path);
+
+            // Delete the key file from filesystem
+            filesystem_utils::delete_file(key_path);
+
+            it = managed_csr.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 GetCertificateSignRequestResult
@@ -1409,6 +1595,72 @@ GetCertificateSignRequestResult EvseSecurity::generate_certificate_signing_reque
 
     if ((use_custom_provider == false) && private_key_password.has_value()) {
         info.key_info.private_key_pass = private_key_password;
+    }
+
+    // Before generating a new key, clean up any orphan .tkey files (and their HSM keys) in
+    // this certificate type's key directory. This prevents the HSM token from filling up when
+    // CSR requests are retried rapidly — each failed attempt leaves an orphan key on the token
+    // that would otherwise only be cleaned up by GC (20-minute interval).
+    //
+    // We delete any .tkey file in the key directory that is tracked in managed_csr (i.e., an
+    // orphan key from a previous CSR that was never paired with a certificate). We also delete
+    // any .tkey file that doesn't have a matching certificate file — these are orphans from
+    // before managed_csr tracking was added, or from a process restart.
+    if (use_custom_provider) {
+        const fs::path key_dir = key_path.parent_path();
+        try {
+            for (const auto& entry : fs::directory_iterator(key_dir)) {
+                if (!entry.is_regular_file() || entry.path().extension() != CUSTOM_KEY_EXTENSION) {
+                    continue;
+                }
+
+                const fs::path& tkey_path = entry.path();
+
+                // Check if this key is in managed_csr (known orphan) or has no matching cert
+                bool is_orphan = (managed_csr.find(tkey_path) != managed_csr.end());
+
+                if (!is_orphan) {
+                    // Check if there's a matching certificate file (.pem with same stem)
+                    fs::path cert_dir;
+                    if (certificate_type == LeafCertificateType::CSMS) {
+                        cert_dir = this->directories.csms_leaf_cert_directory;
+                    } else {
+                        cert_dir = this->directories.secc_leaf_cert_directory;
+                    }
+
+                    // Look for any cert file that references this key
+                    bool has_matching_cert = false;
+                    try {
+                        for (const auto& cert_entry : fs::directory_iterator(cert_dir)) {
+                            if (cert_entry.is_regular_file() && cert_entry.path().extension() == PEM_EXTENSION) {
+                                // A cert matches this key if they share the same stem prefix
+                                // (the key filename is derived from the cert filename)
+                                fs::path potential_key = cert_entry.path();
+                                potential_key.replace_extension(CUSTOM_KEY_EXTENSION);
+                                if (fs::exists(potential_key) && potential_key == tkey_path) {
+                                    has_matching_cert = true;
+                                    break;
+                                }
+                            }
+                        }
+                    } catch (const std::exception& e) {
+                        EVLOG_debug << "Error scanning cert directory: " << e.what();
+                    }
+
+                    is_orphan = !has_matching_cert;
+                }
+
+                if (is_orphan) {
+                    EVLOG_info << "Pre-generation cleanup: deleting orphan HSM key: " << tkey_path;
+                    delete_hsm_key_for_path(tkey_path);
+                    filesystem_utils::delete_file(tkey_path);
+                    managed_csr.erase(tkey_path);
+                }
+            }
+        } catch (const std::exception& e) {
+            // Non-fatal: failure to clean up shouldn't block CSR generation
+            EVLOG_warning << "Pre-generation orphan cleanup failed: " << e.what();
+        }
     }
 
     return generate_certificate_signing_request_internal(certificate_type, info);
@@ -1533,13 +1785,18 @@ EvseSecurity::get_full_leaf_certificate_info_internal(const CertificateQueryPara
         bool any_valid_certificate = false;
         bool any_valid_key = false;
 
+        // Tolerance for CA/charger clock skew: accept certs whose notBefore is up to
+        // this many seconds in the future. Handles the common case where a CA issues a
+        // fresh leaf with a notBefore timestamp slightly ahead of the charger's wall clock.
+        static constexpr std::int64_t CLOCK_SKEW_TOLERANCE_SECONDS = 3600;
+
         // Iterate all certificates from newest to the oldest
         leaf_certificates.for_each_chain_ordered(
             [&](const fs::path& /*file*/, const std::vector<X509Wrapper>& chain) {
                 bool is_valid = false;
 
                 if (not chain.empty()) {
-                    is_valid |= chain.at(0).is_valid();
+                    is_valid |= chain.at(0).is_valid_with_skew_tolerance(CLOCK_SKEW_TOLERANCE_SECONDS);
 
                     if (params.include_future_valid) {
                         is_valid |= chain.at(0).is_valid_in_future();
@@ -2303,6 +2560,10 @@ void EvseSecurity::garbage_collect() {
     } // End leaf for iteration
 
     for (const auto& expired_certificate_file : invalid_certificate_files) {
+        // If this is a .tkey file (PKCS#11 URI PEM), destroy the HSM key object before
+        // removing the filesystem pointer. Otherwise the HSM key becomes orphaned.
+        delete_hsm_key_for_path(expired_certificate_file);
+
         if (filesystem_utils::delete_file(expired_certificate_file)) {
             EVLOG_info << "Deleted expired certificate file: " << expired_certificate_file;
         } else {
@@ -2362,6 +2623,9 @@ void EvseSecurity::garbage_collect() {
 
         if (elapsed > csr_expiry) {
             EVLOG_debug << "Found expired csr key, deleting: " << it->first;
+
+            // Destroy the HSM key object before removing the filesystem pointer
+            delete_hsm_key_for_path(it->first);
             filesystem_utils::delete_file(it->first);
 
             it = managed_csr.erase(it);
@@ -2495,17 +2759,30 @@ bool EvseSecurity::is_filesystem_full() {
         return true;
     }
 
-    uintmax_t total_size_bytes = 0;
-    for (const auto& path : unique_paths) {
-        total_size_bytes += fs::file_size(path);
-    }
+    if (max_fs_usage_bytes > 0) {
+        uintmax_t total_size_bytes = 0;
+        for (const auto& path : unique_paths) {
+            total_size_bytes += fs::file_size(path);
+        }
 
-    EVLOG_debug << "Total bytes used: " << total_size_bytes;
-    if (total_size_bytes >= max_fs_usage_bytes) {
-        EVLOG_warning << "Exceeded maximum byte size: " << total_size_bytes;
-        return true;
+        EVLOG_debug << "Total bytes used: " << total_size_bytes;
+        if (total_size_bytes >= max_fs_usage_bytes) {
+            EVLOG_warning << "Exceeded maximum byte size: " << total_size_bytes;
+            return true;
+        }
     }
-
+#ifdef USING_CUSTOM_PROVIDER
+    // Also trigger GC if the HSM token is holding more private keys than the configured threshold.
+    // If the HSM is unreachable (nullopt), we fail safe and do not trigger GC.
+    const auto hsm_key_count = PKCS11Helper::count_keys_on_token();
+    if (hsm_key_count.has_value()) {
+        EVLOG_debug << "HSM private key count: " << hsm_key_count.value();
+        if (hsm_key_count.value() > max_hsm_key_entries) {
+            EVLOG_warning << "HSM key count " << hsm_key_count.value() << " exceeds threshold " << max_hsm_key_entries;
+            return true;
+        }
+    }
+#endif
     return false;
 }
 

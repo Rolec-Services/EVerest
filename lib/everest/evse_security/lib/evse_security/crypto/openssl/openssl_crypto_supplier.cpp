@@ -16,11 +16,16 @@
 #include <vector>
 
 #include <openssl/bio.h>
+#include <openssl/core_names.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/obj_mac.h>
 #include <openssl/opensslv.h>
+#include <openssl/param_build.h>
 #include <openssl/pem.h>
+#include <openssl/provider.h>
 #include <openssl/sha.h>
+#include <openssl/store.h>
 #include <openssl/x509v3.h>
 
 #include <fcntl.h>
@@ -31,6 +36,10 @@
 #include <evse_security/crypto/openssl/openssl_provider.hpp>
 #include <evse_security/crypto/openssl/openssl_types.hpp>
 #include <evse_security/utils/evse_filesystem.hpp>
+
+#ifdef USING_CUSTOM_PROVIDER
+#include <evse_security/crypto/openssl/openssl_pkcs11_helper.hpp>
+#endif
 
 namespace evse_security {
 
@@ -52,21 +61,29 @@ EVP_PKEY* get(KeyHandle* handle) {
 }
 
 CertificateValidationResult to_certificate_error(const int ec) {
+    EVLOG_warning << "Certificate verification failed with OpenSSL error code " << ec << " ("
+                  << X509_verify_cert_error_string(ec) << ")";
+
     switch (ec) {
     case X509_V_ERR_CERT_HAS_EXPIRED:
+        EVLOG_warning << "  -> Mapped to: Expired";
         return CertificateValidationResult::Expired;
     case X509_V_ERR_CERT_SIGNATURE_FAILURE:
+        EVLOG_warning << "  -> Mapped to: InvalidSignature";
         return CertificateValidationResult::InvalidSignature;
     case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT:
     case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY:
+        EVLOG_warning << "  -> Mapped to: IssuerNotFound";
         return CertificateValidationResult::IssuerNotFound;
     case X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE:
+        EVLOG_warning << "  -> Mapped to: InvalidLeafSignature";
         return CertificateValidationResult::InvalidLeafSignature;
     case X509_V_ERR_CERT_CHAIN_TOO_LONG:
     case X509_V_ERR_CERT_UNTRUSTED:
+        EVLOG_warning << "  -> Mapped to: InvalidChain";
         return CertificateValidationResult::InvalidChain;
     default:
-        EVLOG_warning << X509_verify_cert_error_string(ec);
+        EVLOG_warning << "  -> Unmapped error code " << ec << ", returning Unknown";
         return CertificateValidationResult::Unknown;
     }
 }
@@ -186,6 +203,131 @@ bool s_generate_key(const KeyGenerationInfo& key_info, KeyHandle_ptr& out_key, E
     bool bEC = true;
 
     OpenSSLProvider provider;
+
+#ifdef USING_CUSTOM_PROVIDER
+    if (key_info.generate_on_custom) {
+        // We use a single dedicated OSSL_LIB_CTX for all PKCS#11 operations (key generation
+        // and key loading). This is necessary because:
+        //
+        //   1. The default context's pkcs11 provider has cached read-only TLS sessions, causing
+        //      session conflicts for both key generation and key loading.
+        //   2. Key generation and key loading must use the SAME context so the provider's
+        //      session can see newly created keys immediately.
+        //   3. The context must persist after this function returns, because the loaded EVP_PKEY
+        //      is bound to the provider instance within this context. If the context is destroyed,
+        //      the provider's encoders become unavailable and CSR generation fails with
+        //      "No encoders were found" at X509_PUBKEY_set.
+        //
+        // We recreate the context on each call to ensure a fresh PKCS#11 session — this avoids
+        // stale session caches that can't see keys created in previous invocations.
+        static OSSL_LIB_CTX* s_pkcs11_libctx = nullptr;
+
+        // Free the previous context (and its provider instances / sessions)
+        if (s_pkcs11_libctx != nullptr) {
+            OSSL_LIB_CTX_free(s_pkcs11_libctx);
+            s_pkcs11_libctx = nullptr;
+        }
+
+        s_pkcs11_libctx = OSSL_LIB_CTX_new();
+        if (s_pkcs11_libctx == nullptr) {
+            EVLOG_error << "Failed to create OSSL_LIB_CTX for PKCS#11 operations";
+            return false;
+        }
+        if (!OSSL_LIB_CTX_load_config(s_pkcs11_libctx, "/etc/ssl/openssl.cnf")) {
+            EVLOG_error << "Failed to load OpenSSL config into PKCS#11 context";
+            ERR_print_errors_fp(stderr);
+            OSSL_LIB_CTX_free(s_pkcs11_libctx);
+            s_pkcs11_libctx = nullptr;
+            return false;
+        }
+
+        // Derive key label from filename
+        std::string key_label =
+            key_info.private_key_file.has_value() ? key_info.private_key_file.value().stem().string() : "generated_key";
+
+        // Generate key in HSM using our dedicated context
+        auto uri_opt = PKCS11Helper::generate_key_in_hsm(key_info.key_type, key_label, s_pkcs11_libctx);
+        if (!uri_opt.has_value()) {
+            EVLOG_error << "Failed to generate key in PKCS#11 HSM";
+            return false;
+        }
+
+        // From this point on, a key exists on the HSM token. If any subsequent step fails,
+        // we must delete it to prevent orphan keys from accumulating and filling the token.
+        // This lambda captures key_label and is called on every failure path below.
+        auto rollback_hsm_key = [&key_label]() {
+            EVLOG_warning << "Rolling back HSM key after failure: " << key_label;
+            PKCS11Helper::delete_key_from_hsm(key_label);
+        };
+
+        // Write PKCS#11 URI to PEM file
+        if (key_info.private_key_file.has_value()) {
+            if (!PKCS11Helper::write_pkcs11_uri_pem_file(uri_opt.value(), key_info.private_key_file.value())) {
+                EVLOG_error << "Failed to write PKCS#11 URI PEM file";
+                rollback_hsm_key();
+                return false;
+            }
+        }
+
+        // Load the private key from the HSM via the PKCS#11 URI using OpenSSL's OSSL_STORE API.
+        // We use the SAME context that generated the key, so the provider's session sees it.
+        const std::string& pkcs11_uri = uri_opt.value();
+
+        OSSL_STORE_CTX* store_ctx = OSSL_STORE_open_ex(pkcs11_uri.c_str(), s_pkcs11_libctx, nullptr, nullptr, nullptr,
+                                                       nullptr, nullptr, nullptr);
+        if (store_ctx == nullptr) {
+            EVLOG_error << "Failed to open OSSL_STORE for PKCS#11 URI: " << pkcs11_uri;
+            ERR_print_errors_fp(stderr);
+            rollback_hsm_key();
+            return false;
+        }
+
+        EVP_PKEY* pkey = nullptr;
+        while (!OSSL_STORE_eof(store_ctx)) {
+            OSSL_STORE_INFO* info = OSSL_STORE_load(store_ctx);
+            if (info == nullptr) {
+                continue;
+            }
+
+            if (OSSL_STORE_INFO_get_type(info) == OSSL_STORE_INFO_PKEY) {
+                pkey = OSSL_STORE_INFO_get1_PKEY(info);
+                OSSL_STORE_INFO_free(info);
+                break;
+            }
+            OSSL_STORE_INFO_free(info);
+        }
+        OSSL_STORE_close(store_ctx);
+
+        if (pkey == nullptr) {
+            EVLOG_error << "Failed to load private key from PKCS#11 URI: " << pkcs11_uri;
+            ERR_print_errors_fp(stderr);
+            rollback_hsm_key();
+            return false;
+        }
+
+        auto evp_key = EVP_PKEY_ptr(pkey);
+
+        // Export public key if requested
+        if (key_info.public_key_file.has_value()) {
+            const BIO_ptr pub_bio(BIO_new_file(key_info.public_key_file.value().c_str(), "w"));
+            if (!pub_bio || 0 == PEM_write_bio_PUBKEY(pub_bio.get(), evp_key.get())) {
+                EVLOG_error << "Failed to write public key!";
+                rollback_hsm_key();
+                return false;
+            }
+        }
+
+        // Return the key handle. The static s_pkcs11_libctx persists, keeping the provider's
+        // encoders alive so the EVP_PKEY can be used for CSR generation (X509_PUBKEY_set, etc.)
+        EVP_PKEY* raw_key_handle = evp_key.release();
+        out_key = std::make_unique<KeyHandleOpenSSL>(raw_key_handle);
+
+        return true;
+    }
+    // generate_on_custom is false: fall through to standard OpenSSL key generation below
+#endif
+
+    // Standard OpenSSL key generation (software)
     if (key_info.generate_on_custom) {
         provider.set_global_mode(OpenSSLProvider::mode_t::custom_provider);
     } else {
@@ -547,6 +689,13 @@ bool OpenSSLSupplier::x509_is_child(X509Handle* child, X509Handle* parent) {
     const X509_STORE_CTX_ptr ctx(X509_STORE_CTX_new());
     X509_STORE_CTX_init(ctx.get(), store.get(), x509_child, nullptr);
 
+    // Do not enforce notBefore/notAfter when checking parentage. This function answers the
+    // purely cryptographic question "was this cert issued by that cert?" — validity dates are
+    // irrelevant here and would cause freshly-issued certs (whose notBefore may be a few
+    // seconds in the future due to CA/charger clock skew) to be incorrectly orphaned in the
+    // hierarchy, breaking find_certificate_root() and the TLS server reconfiguration.
+    X509_STORE_CTX_set_flags(ctx.get(), X509_V_FLAG_NO_CHECK_TIME);
+
     // If the parent is not a self-signed certificate, assume we have a partial chain
     if (x509_is_selfsigned(parent) == false) {
         // TODO(ioan): see if this strict flag is required, caused many problems
@@ -658,9 +807,21 @@ CertificateValidationResult OpenSSLSupplier::x509_verify_certificate_chain(
     // verifies the certificate chain based on ctx, including the validity period of every certificate in it
     if (X509_verify_cert(store_ctx_ptr.get()) != 1) {
         const int ec = X509_STORE_CTX_get_error(store_ctx_ptr.get());
+        const int depth = X509_STORE_CTX_get_error_depth(store_ctx_ptr.get());
+        EVLOG_warning << "X509_verify_cert failed at depth " << depth;
+
+        // Log the certificate at the error depth
+        X509* err_cert = X509_STORE_CTX_get_current_cert(store_ctx_ptr.get());
+        if (err_cert != nullptr) {
+            char err_subject[256] = {};
+            X509_NAME_oneline(X509_get_subject_name(err_cert), err_subject, sizeof(err_subject));
+            EVLOG_warning << "  Failing certificate: " << err_subject;
+        }
+
         return to_certificate_error(ec);
     }
 
+    EVLOG_info << "Certificate chain verification: PASSED";
     return CertificateValidationResult::Valid;
 }
 
@@ -770,6 +931,103 @@ CertificateSignRequestResult OpenSSLSupplier::x509_generate_csr(const Certificat
 
     EVP_PKEY* key = get(gen_key.get());
 
+    // If the key is an EC key with explicit curve parameters (as exported by the OP-TEE
+    // PKCS#11 TA), we need to reconstruct a public-key-only EVP_PKEY using the named curve
+    // OID for the CSR's SubjectPublicKeyInfo. Explicit parameters produce ~335 bytes of DER
+    // encoding (vs ~91 for named curve) and cause OpenSSL 3.x to reject the signed certificate
+    // with X509_V_ERR_EC_KEY_EXPLICIT_PARAMS (error 94).
+    //
+    // The converted key is used only for X509_REQ_set_pubkey() — the original HSM-backed key
+    // is still used for X509_REQ_sign() since only it has access to the private key material.
+    EVP_PKEY* pubkey_for_csr = key;
+    EVP_PKEY_ptr named_curve_pubkey(nullptr);
+
+    if (EVP_PKEY_id(key) == EVP_PKEY_EC) {
+        int der_len = i2d_PUBKEY(key, nullptr);
+        if (der_len > 100) {
+            // DER encoding is too large for a named-curve key — explicit parameters detected.
+            // Attempt to reconstruct with named curve encoding.
+            EVLOG_info << "EC key has explicit parameters (DER size: " << der_len
+                       << " bytes), converting to named curve for CSR";
+
+            char group_name[64] = {};
+            size_t group_name_len = 0;
+            bool have_group = EVP_PKEY_get_utf8_string_param(key, OSSL_PKEY_PARAM_GROUP_NAME, group_name,
+                                                             sizeof(group_name), &group_name_len);
+            if (!have_group) {
+                EVLOG_warning << "Could not retrieve EC curve name — CSR will use explicit parameters";
+                ERR_clear_error();
+            } else {
+                // The pkcs11 provider won't export the raw EC point via OSSL_PKEY_PARAM_PUB_KEY.
+                // Instead, we serialize the public key to DER (which i2d_PUBKEY supports even for
+                // pkcs11 keys), then decode it back into a software (default provider) EVP_PKEY.
+                // From the software key we can extract the EC point, then reconstruct a new key
+                // with named curve encoding.
+
+                // Step 1: Serialize the pkcs11 key's public part to DER
+                unsigned char* der_buf = nullptr;
+                int der_size = i2d_PUBKEY(key, &der_buf);
+                if (der_size <= 0 || der_buf == nullptr) {
+                    EVLOG_warning << "Could not serialize EC public key to DER — CSR will use explicit parameters";
+                    ERR_print_errors_fp(stderr);
+                } else {
+                    // Step 2: Decode DER back into a software EVP_PKEY (default provider)
+                    const unsigned char* der_ptr = der_buf;
+                    EVP_PKEY* sw_pubkey = d2i_PUBKEY(nullptr, &der_ptr, der_size);
+                    OPENSSL_free(der_buf);
+
+                    if (sw_pubkey == nullptr) {
+                        EVLOG_warning << "Could not decode EC public key DER — CSR will use explicit parameters";
+                        ERR_print_errors_fp(stderr);
+                    } else {
+                        // Step 3: Extract the raw EC point from the software key
+                        size_t point_len = 0;
+                        EVP_PKEY_get_octet_string_param(sw_pubkey, OSSL_PKEY_PARAM_PUB_KEY, nullptr, 0, &point_len);
+                        std::vector<unsigned char> point(point_len);
+
+                        if (point_len > 0 && EVP_PKEY_get_octet_string_param(sw_pubkey, OSSL_PKEY_PARAM_PUB_KEY,
+                                                                             point.data(), point.size(), &point_len)) {
+                            // Step 4: Reconstruct a public-key-only EVP_PKEY with named curve encoding
+                            OSSL_PARAM_BLD* bld = OSSL_PARAM_BLD_new();
+                            OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_PKEY_PARAM_GROUP_NAME, group_name, 0);
+                            OSSL_PARAM_BLD_push_octet_string(bld, OSSL_PKEY_PARAM_PUB_KEY, point.data(), point_len);
+                            OSSL_PARAM* fromdata_params = OSSL_PARAM_BLD_to_param(bld);
+
+                            EVP_PKEY_CTX* pctx = EVP_PKEY_CTX_new_from_name(nullptr, "EC", nullptr);
+                            if (pctx != nullptr && EVP_PKEY_fromdata_init(pctx) > 0) {
+                                EVP_PKEY* new_pubkey = nullptr;
+                                if (EVP_PKEY_fromdata(pctx, &new_pubkey, EVP_PKEY_PUBLIC_KEY, fromdata_params) > 0) {
+                                    named_curve_pubkey = EVP_PKEY_ptr(new_pubkey);
+                                    pubkey_for_csr = named_curve_pubkey.get();
+
+                                    int new_der_len = i2d_PUBKEY(pubkey_for_csr, nullptr);
+                                    EVLOG_info << "Converted EC public key to named curve '" << group_name
+                                               << "' (DER size: " << new_der_len << " bytes)";
+                                } else {
+                                    EVLOG_warning << "EVP_PKEY_fromdata failed — CSR will use explicit parameters";
+                                    ERR_print_errors_fp(stderr);
+                                }
+                            } else {
+                                EVLOG_warning << "EVP_PKEY_CTX setup failed — CSR will use explicit parameters";
+                                ERR_print_errors_fp(stderr);
+                            }
+
+                            EVP_PKEY_CTX_free(pctx);
+                            OSSL_PARAM_free(fromdata_params);
+                            OSSL_PARAM_BLD_free(bld);
+                        } else {
+                            EVLOG_warning << "Could not extract EC point from software key — "
+                                          << "CSR will use explicit parameters";
+                            ERR_print_errors_fp(stderr);
+                        }
+
+                        EVP_PKEY_free(sw_pubkey);
+                    }
+                }
+            }
+        }
+    }
+
     // X509 CSR request
     const X509_REQ_ptr x509_req_ptr(X509_REQ_new());
 
@@ -790,8 +1048,8 @@ CertificateSignRequestResult OpenSSLSupplier::x509_generate_csr(const Certificat
         return CertificateSignRequestResult::VersioningError;
     }
 
-    // set public key of x509 req
-    if (0 == X509_REQ_set_pubkey(x509_req_ptr.get(), key)) {
+    // set public key of x509 req — use the named-curve key if we converted, otherwise original
+    if (0 == X509_REQ_set_pubkey(x509_req_ptr.get(), pubkey_for_csr)) {
         EVLOG_error << "Failed to set csr pubkey!";
         ERR_print_errors_fp(stderr);
 

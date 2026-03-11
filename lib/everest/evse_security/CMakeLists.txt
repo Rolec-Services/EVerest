@@ -5,7 +5,7 @@ project(everest-evse_security VERSION 0.10.1
 
 # options
 option(USING_TPM2 "Include code for using OpenSSL 3 and the tpm2 provider" OFF)
-option(USING_CUSTOM_PROVIDER "Include code for using OpenSSL 3 and the custom provider" OFF)
+option(USING_CUSTOM_PROVIDER "Include code for using OpenSSL 3 and the custom provider" ON)
 
 if(BUILD_TESTING AND EVEREST_ENABLE_COVERAGE)
     evc_include(CodeCoverage)
@@ -21,7 +21,7 @@ if(USING_TPM2)
 endif()
 
 if(USING_CUSTOM_PROVIDER)
-    set(CUSTOM_PROVIDER_NAME "custom_provider")
+    set(CUSTOM_PROVIDER_NAME "pkcs11")
 endif()
 
 if(USING_TPM2 OR USING_CUSTOM_PROVIDER)
