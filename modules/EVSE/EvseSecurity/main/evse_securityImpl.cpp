@@ -40,6 +40,10 @@ void evse_securityImpl::init() {
     if (this->mod->config.max_hsm_key_entries > 0) {
         max_hsm_key_entries = static_cast<std::uintmax_t>(this->mod->config.max_hsm_key_entries);
     }
+    std::optional<std::uintmax_t> max_certificate_entries = std::nullopt;
+    if (this->mod->config.max_certificate_entries > 0) {
+        max_certificate_entries = static_cast<std::uintmax_t>(this->mod->config.max_certificate_entries);
+    }
 
     // Configure the PKCS#11 helper BEFORE constructing EvseSecurity, because the
     // constructor calls delete_hsm_orphaned_keys() which needs a valid PKCS#11 config.
@@ -82,7 +86,8 @@ void evse_securityImpl::init() {
     this->evse_security = std::make_unique<evse_security::EvseSecurity>(file_paths, private_key_password,
                                                                         max_fs_usage_bytes,
                                                                         max_fs_certificate_store_entries, csr_expiry,
-                                                                        garbage_collect_time, max_hsm_key_entries);
+                                                                        garbage_collect_time, max_hsm_key_entries,
+                                                                        max_certificate_entries);
 }
 
 void evse_securityImpl::ready() {
@@ -381,6 +386,10 @@ void evse_securityImpl::publish_cert_telemetry() {
         telemetry.emplace(key, value);
     }
     this->mod->telemetry.publish("Cert", "status", telemetry);
+}
+
+int evse_securityImpl::handle_get_max_certificate_entries() {
+    return static_cast<int>(this->evse_security->get_max_certificate_store_entries());
 }
 
 } // namespace main

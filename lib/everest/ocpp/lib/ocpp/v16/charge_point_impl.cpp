@@ -57,6 +57,7 @@ ChargePointImpl::ChargePointImpl(
     connectivity_manager(connectivity_manager) {
     this->heartbeat_timer = std::make_unique<Everest::SteadyTimer>(&this->io_context, [this]() { this->heartbeat(); });
     this->heartbeat_interval = this->configuration.getHeartbeatInterval();
+
     auto database_connection = std::make_unique<everest::db::sqlite::Connection>(
         database_path / (this->configuration.getChargePointId() + ".db"));
     this->database_handler = std::make_shared<DatabaseHandler>(std::move(database_connection), sql_init_path,

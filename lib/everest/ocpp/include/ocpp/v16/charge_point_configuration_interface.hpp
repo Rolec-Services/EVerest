@@ -355,6 +355,7 @@ public:
     virtual void set_security_profile_for_slot(std::int32_t /*slot*/, std::int32_t security_profile) {
         setSecurityProfile(security_profile);
     }
+    virtual void setCertificateStoreMaxLength(std::int32_t max_length) = 0;
 
     // Local Auth List Management Profile
     virtual bool getLocalAuthListEnabled() = 0;

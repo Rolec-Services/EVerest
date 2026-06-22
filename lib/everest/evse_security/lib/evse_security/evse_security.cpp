@@ -337,15 +337,17 @@ EvseSecurity::EvseSecurity(const FilePaths& file_paths, const std::optional<std:
                            const std::optional<std::uintmax_t>& max_fs_certificate_store_entries,
                            const std::optional<std::chrono::seconds>& csr_expiry,
                            const std::optional<std::chrono::seconds>& garbage_collect_time,
-                           const std::optional<std::uintmax_t>& max_hsm_key_entries) :
+                           const std::optional<std::uintmax_t>& max_hsm_key_entries,
+                           const std::optional<std::uintmax_t>& max_certificate_entries) :
     private_key_password(private_key_password),
     directories(file_paths.directories),
     links(file_paths.links),
     max_fs_usage_bytes(max_fs_usage_bytes.value_or(0)),
-    max_fs_certificate_store_entries(max_fs_certificate_store_entries.value_or(DEFAULT_MAX_CERTIFICATE_ENTRIES)),
+    max_fs_certificate_store_entries(max_fs_certificate_store_entries.value_or(DEFAULT_MAX_FILESYSTEM_ENTRIES)),
+    max_hsm_key_entries(max_hsm_key_entries.value_or(DEFAULT_MAX_HSM_KEY_ENTRIES)),
+    max_certificate_entries(max_certificate_entries.value_or(DEFAULT_MAX_CERTIFICATE_ENTRIES)),
     csr_expiry(csr_expiry.value_or(DEFAULT_CSR_EXPIRY)),
-    garbage_collect_time(garbage_collect_time.value_or(DEFAULT_GARBAGE_COLLECT_TIME)),
-    max_hsm_key_entries(max_hsm_key_entries.value_or(DEFAULT_MAX_HSM_KEY_ENTRIES)) {
+    garbage_collect_time(garbage_collect_time.value_or(DEFAULT_GARBAGE_COLLECT_TIME)) {
     static_assert(sizeof(std::uint8_t) == 1, "uint8_t not equal to 1 byte!");
 
     const std::vector<fs::path> dirs = {
@@ -424,8 +426,10 @@ InstallCertificateResult EvseSecurity::install_ca_certificate(const std::string&
 
     EVLOG_info << "Installing ca certificate: " << conversions::ca_certificate_type_to_string(certificate_type);
 
-    if (is_filesystem_full()) {
-        EVLOG_error << "Filesystem full, can't install new CA certificate!";
+    const int current_ca_count = count_ca_certificates_internal();
+    if (current_ca_count >= static_cast<int>(max_certificate_entries)) {
+        EVLOG_error << "CA certificate store full (" << current_ca_count << " of "
+                    << max_certificate_entries << " installed), can't install new CA certificate!";
         return InstallCertificateResult::CertificateStoreMaxLengthExceeded;
     }
 
@@ -740,11 +744,6 @@ DeleteResult EvseSecurity::delete_certificate(const CertificateHashData& certifi
 InstallCertificateResult EvseSecurity::update_leaf_certificate(const std::string& certificate_chain,
                                                                LeafCertificateType certificate_type) {
     const std::lock_guard<std::mutex> guard(EvseSecurity::security_mutex);
-
-    if (is_filesystem_full()) {
-        EVLOG_error << "Filesystem full, can't install new CA certificate!";
-        return InstallCertificateResult::CertificateStoreMaxLengthExceeded;
-    }
 
     EVLOG_info << "Updating leaf certificate: " << conversions::leaf_certificate_type_to_string(certificate_type);
 
@@ -1564,6 +1563,21 @@ GetCertificateSignRequestResult EvseSecurity::generate_certificate_signing_reque
         return result;
     }
 
+#ifdef USING_CUSTOM_PROVIDER
+    // For HSM key generation, enforce the configured key limit before creating a new key.
+    // This must be checked before the orphan scan so we never create a key that puts us over limit.
+    if (use_custom_provider) {
+        const auto hsm_key_count = PKCS11Helper::count_keys_on_token();
+        if (hsm_key_count.has_value() && hsm_key_count.value() >= max_hsm_key_entries) {
+            EVLOG_error << "HSM key store full (" << hsm_key_count.value() << " of " << max_hsm_key_entries
+                        << " keys in use), cannot generate new leaf key";
+            GetCertificateSignRequestResult result{};
+            result.status = GetCertificateSignRequestStatus::KeyGenError;
+            return result;
+        }
+    }
+#endif
+
     CertificateSigningRequestInfo info;
 
     info.n_version = 0;
@@ -2242,6 +2256,10 @@ int EvseSecurity::get_leaf_expiry_days_count(LeafCertificateType certificate_typ
     return 0;
 }
 
+std::uintmax_t EvseSecurity::get_max_certificate_store_entries() const {
+    return this->max_certificate_entries;
+}
+
 bool EvseSecurity::verify_file_signature(const fs::path& path, const std::string& signing_certificate,
                                          const std::string signature) {
     const std::lock_guard<std::mutex> guard(EvseSecurity::security_mutex);
@@ -2714,6 +2732,20 @@ void EvseSecurity::garbage_collect() {
     }
 }
 
+int EvseSecurity::count_ca_certificates_internal() const {
+    int count = 0;
+    for (const auto& [certificate_type, ca_bundle_path] : this->ca_bundle_path_map) {
+        try {
+            const X509CertificateBundle bundle(ca_bundle_path, EncodingFormat::PEM);
+            count += bundle.get_certificate_count();
+        } catch (const CertificateLoadException& e) {
+            // Bundle path doesn't exist or isn't a certificate file/directory — count 0 for this type.
+            EVLOG_debug << "Could not load CA bundle for certificate count at " << ca_bundle_path << ": " << e.what();
+        }
+    }
+    return count;
+}
+
 bool EvseSecurity::is_filesystem_full() {
     std::set<fs::path> unique_paths;
 
@@ -2772,7 +2804,7 @@ bool EvseSecurity::is_filesystem_full() {
         }
     }
 #ifdef USING_CUSTOM_PROVIDER
-    // Also trigger GC if the HSM token is holding more private keys than the configured threshold.
+    // Trigger GC if the HSM token is holding more private keys than the configured threshold.
     // If the HSM is unreachable (nullopt), we fail safe and do not trigger GC.
     const auto hsm_key_count = PKCS11Helper::count_keys_on_token();
     if (hsm_key_count.has_value()) {

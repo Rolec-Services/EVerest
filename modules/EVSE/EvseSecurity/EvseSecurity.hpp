@@ -40,6 +40,7 @@ struct Conf {
     std::string pkcs11_token;
     int pkcs11_slot;
     std::string pkcs11_pin;
+    int max_certificate_entries;
     int max_hsm_key_entries;
 
 
