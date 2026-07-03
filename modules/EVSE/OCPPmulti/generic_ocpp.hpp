@@ -212,6 +212,9 @@ private:
     /// Written once in ready() before the charge point exists (der_active_directives_callback fires during
     /// its construction) and before any reader thread; read-only afterwards, so no lock.
     std::map<std::int32_t, grid_supportIntf*> m_grid_support_by_evse;
+    /// OCPP 1.6 connector id -> EvseManager requirement index, populated before callbacks are registered and immutable
+    /// afterwards.
+    std::map<std::int32_t, std::int32_t> m_connector_evse_index_map;
 
     std::mutex m_chargepoint_state_mutex; // mutex used for start/stop operations
     std::mutex m_session_event_mutex;
@@ -439,6 +442,7 @@ protected:
     ocpp::v2::SetNetworkProfileStatusEnum
     cb_validate_network_profile(const ocpp::v2::NetworkConnectionProfile& network_connection_profile) override;
     void cb_variable_set(const ocpp::v2::SetVariableData& set_variable_data) override;
+    void cb_connector_evse_ids_changed(const std::string& connector_evse_ids) override;
     void cb_waiting_for_external_ready(std::int32_t evse_id, bool ready) override;
     std::shared_ptr<const module::custom_error_mapping::CustomFileErrorMapping> custom_error_mapping() const override;
     void transaction_add(std::int32_t evse_id,

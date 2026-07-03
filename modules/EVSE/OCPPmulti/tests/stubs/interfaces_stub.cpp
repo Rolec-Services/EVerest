@@ -520,6 +520,12 @@ std::optional<json> ModuleAdapter::evse_manager_call_set_plug_and_charge_configu
     return {};
 }
 
+std::optional<json> ModuleAdapter::evse_manager_call_set_evse_id(const Requirement& req, const json& args) {
+    EVLOG_debug << "Call call_set_evse_id: " << args.dump();
+    publish_fn("evse_manager", "call_set_evse_id", req.index, args);
+    return {};
+}
+
 std::optional<json> ModuleAdapter::evse_manager_call_stop_transaction(const Requirement& req, const json& args) {
     // evse_manager interface
     // stop_transaction:
@@ -1040,6 +1046,7 @@ ModuleAdapter::ModuleAdapter() : m_error_type_map(std::make_shared<Everest::erro
     m_call_implementations.insert({"set_master_pass_group_id", &ModuleAdapter::auth_call_set_master_pass_group_id});
     m_call_implementations.insert(
         {"set_plug_and_charge_configuration", &ModuleAdapter::evse_manager_call_set_plug_and_charge_configuration});
+    m_call_implementations.insert({"set_evse_id", &ModuleAdapter::evse_manager_call_set_evse_id});
     m_call_implementations.insert({"set_system_time", &ModuleAdapter::system_call_set_system_time});
     m_call_implementations.insert({"stop_transaction", &ModuleAdapter::evse_manager_call_stop_transaction});
     m_call_implementations.insert({"update_allowed_energy_transfer_modes",

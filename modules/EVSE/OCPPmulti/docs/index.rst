@@ -145,6 +145,10 @@ slot are overwritten, and ``0`` skips the migration of network connection detail
 component configs (``DeviceModelConfigPath``) and no legacy JSON is required. The OCPP 1.6 configuration keys are
 served from the device model at runtime.
 
+The OCPP 1.6 ``ConnectorEvseIds`` key accepts a comma-separated EVSE ID for each OCPP connector, in connector order.
+OCPPmulti forwards configured values at startup and updates at runtime to the corresponding EvseManager; each value
+is used for ISO 15118 sessions started after the update.
+
 In both paths, the built-in mappings from OCPP 1.6 configuration keys to device model component/variable
 combinations are documented in
 `lib/everest/ocpp/config/v16_to_v2_mapping.md <https://github.com/EVerest/everest-core/blob/main/lib/everest/ocpp/config/v16_to_v2_mapping.md>`_.

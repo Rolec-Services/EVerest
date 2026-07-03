@@ -13,6 +13,7 @@
 #include <everest/ocpp_module_common/custom_error_mapping_validation.hpp>
 #include <everest/ocpp_module_common/external_limits.hpp>
 #include <ld-ev.hpp>
+#include <ocpp/v16/utils.hpp>
 #include <ocpp/v2/component_state_manager.hpp>
 #include <ocpp/v2/ctrlr_component_variables.hpp>
 #include <utils/exceptions.hpp>
@@ -1966,6 +1967,38 @@ void GenericOcpp::cb_variable_set(const ocpp::v2::SetVariableData& set_variable_
     }
 }
 
+void GenericOcpp::cb_connector_evse_ids_changed(const std::string& connector_evse_ids_str) {
+    const auto evse_ids = ocpp::v16::utils::from_csl(connector_evse_ids_str);
+    const auto expected = m_connector_evse_index_map.size();
+
+    if (evse_ids.size() != expected) {
+        EVLOG_warning << "ConnectorEvseIds has " << evse_ids.size() << " entries but system has " << expected
+                      << " OCPP connector(s). Applying what is available.";
+    }
+
+    for (std::size_t i = 0; i < evse_ids.size(); ++i) {
+        const auto ocpp_connector_id = static_cast<std::int32_t>(i + 1);
+        const auto& evse_id = evse_ids[i];
+
+        if (evse_id.size() < 7 || evse_id.size() > 37) {
+            EVLOG_warning << "ConnectorEvseIds entry " << ocpp_connector_id << " has invalid length (" << evse_id.size()
+                          << " chars); skipping.";
+            continue;
+        }
+
+        const auto manager_index = m_connector_evse_index_map.find(ocpp_connector_id);
+        if (manager_index == m_connector_evse_index_map.end()) {
+            EVLOG_warning << "ConnectorEvseIds entry " << ocpp_connector_id
+                          << " has no matching OCPP connector; skipping.";
+            continue;
+        }
+
+        EVLOG_info << "Setting EVSEID for OCPP connector " << ocpp_connector_id << " (r_evse_manager["
+                   << manager_index->second << "]) to: " << evse_id;
+        mv_requires.evse_manager.at(manager_index->second)->call_set_evse_id(evse_id);
+    }
+}
+
 void GenericOcpp::cb_waiting_for_external_ready(std::int32_t evse_id, bool ready) {
     if (ready) {
         mv_evse_ready_map.handle()->at(evse_id) = true;
@@ -2364,6 +2397,7 @@ GenericOcpp::get_connector_structure() {
     GenericChargePointInterface::ConnectorStructure evse_connector_structure;
     GenericChargePointInterface::ConnectorStructureV16 connector_mapping;
 
+    m_connector_evse_index_map.clear();
     std::int32_t evse_id = 1;
     std::int32_t v16_connector_id = 1; // this represents the OCPP connector id
 
@@ -2381,10 +2415,14 @@ GenericOcpp::get_connector_structure() {
                 if (connector.id != connector_id) {
                     throw std::runtime_error("Configured connector_id(s) must start with 1 counting upwards");
                 }
-                v16_connector_map[connector_id++] = v16_connector_id++;
+                const auto ocpp_connector_id = v16_connector_id++;
+                v16_connector_map[connector_id++] = ocpp_connector_id;
+                m_connector_evse_index_map[ocpp_connector_id] = evse_id - 1;
             }
         } else {
-            v16_connector_map[1] = v16_connector_id++;
+            const auto ocpp_connector_id = v16_connector_id++;
+            v16_connector_map[1] = ocpp_connector_id;
+            m_connector_evse_index_map[ocpp_connector_id] = evse_id - 1;
             num_connectors = 1;
         }
 

@@ -11,23 +11,24 @@
 #include "ld-ev.hpp"
 
 // headers for provided interface implementations
-#include <generated/interfaces/auth_token_provider/Implementation.hpp>
-#include <generated/interfaces/dc_external_derate/Implementation.hpp>
-#include <generated/interfaces/energy/Implementation.hpp>
 #include <generated/interfaces/evse_manager/Implementation.hpp>
+#include <generated/interfaces/energy/Implementation.hpp>
+#include <generated/interfaces/auth_token_provider/Implementation.hpp>
 #include <generated/interfaces/uk_random_delay/Implementation.hpp>
+#include <generated/interfaces/dc_external_derate/Implementation.hpp>
 
 // headers for required interface implementations
-#include <generated/interfaces/ISO15118_charger/Interface.hpp>
+#include <generated/interfaces/evse_board_support/Interface.hpp>
 #include <generated/interfaces/ac_rcd/Interface.hpp>
 #include <generated/interfaces/connector_lock/Interface.hpp>
-#include <generated/interfaces/evse_board_support/Interface.hpp>
-#include <generated/interfaces/isolation_monitor/Interface.hpp>
-#include <generated/interfaces/kvs/Interface.hpp>
-#include <generated/interfaces/over_voltage_monitor/Interface.hpp>
-#include <generated/interfaces/power_supply_DC/Interface.hpp>
+#include <generated/interfaces/powermeter/Interface.hpp>
 #include <generated/interfaces/powermeter/Interface.hpp>
 #include <generated/interfaces/slac/Interface.hpp>
+#include <generated/interfaces/ISO15118_charger/Interface.hpp>
+#include <generated/interfaces/isolation_monitor/Interface.hpp>
+#include <generated/interfaces/over_voltage_monitor/Interface.hpp>
+#include <generated/interfaces/power_supply_DC/Interface.hpp>
+#include <generated/interfaces/kvs/Interface.hpp>
 
 // ev@4bf81b14-a215-475c-a1d3-0a484ae48918:v1
 // insert your custom include headers here
@@ -178,27 +179,36 @@ struct Conf {
 
     const bool& keep_cable_locked;
 
-    Conf(const RwConf& rw) : keep_cable_locked(rw.keep_cable_locked) {
-    }
+    Conf(const RwConf& rw):
+    keep_cable_locked(rw.keep_cable_locked) {}
 };
 
 class EvseManager : public Everest::ModuleBase, public RwConfUpdate {
 public:
     EvseManager() = delete;
-    EvseManager(const ModuleInfo& info, Everest::MqttProvider& mqtt_provider, Everest::TelemetryProvider& telemetry,
-                std::unique_ptr<evse_managerImplBase> p_evse, std::unique_ptr<energyImplBase> p_energy_grid,
-                std::unique_ptr<auth_token_providerImplBase> p_token_provider,
-                std::unique_ptr<uk_random_delayImplBase> p_random_delay,
-                std::unique_ptr<dc_external_derateImplBase> p_dc_external_derate,
-                std::unique_ptr<evse_board_supportIntf> r_bsp, std::vector<std::unique_ptr<ac_rcdIntf>> r_ac_rcd,
-                std::vector<std::unique_ptr<connector_lockIntf>> r_connector_lock,
-                std::vector<std::unique_ptr<powermeterIntf>> r_powermeter_grid_side,
-                std::vector<std::unique_ptr<powermeterIntf>> r_powermeter_car_side,
-                std::vector<std::unique_ptr<slacIntf>> r_slac, std::vector<std::unique_ptr<ISO15118_chargerIntf>> r_hlc,
-                std::vector<std::unique_ptr<isolation_monitorIntf>> r_imd,
-                std::vector<std::unique_ptr<over_voltage_monitorIntf>> r_over_voltage_monitor,
-                std::vector<std::unique_ptr<power_supply_DCIntf>> r_powersupply_DC,
-                std::vector<std::unique_ptr<kvsIntf>> r_store, Conf& config, RwConf& rw_config) :
+    EvseManager(
+        const ModuleInfo& info,
+        Everest::MqttProvider& mqtt_provider,
+        Everest::TelemetryProvider& telemetry,
+        std::unique_ptr<evse_managerImplBase> p_evse,
+        std::unique_ptr<energyImplBase> p_energy_grid,
+        std::unique_ptr<auth_token_providerImplBase> p_token_provider,
+        std::unique_ptr<uk_random_delayImplBase> p_random_delay,
+        std::unique_ptr<dc_external_derateImplBase> p_dc_external_derate,
+        std::unique_ptr<evse_board_supportIntf> r_bsp,
+        std::vector<std::unique_ptr<ac_rcdIntf>> r_ac_rcd,
+        std::vector<std::unique_ptr<connector_lockIntf>> r_connector_lock,
+        std::vector<std::unique_ptr<powermeterIntf>> r_powermeter_grid_side,
+        std::vector<std::unique_ptr<powermeterIntf>> r_powermeter_car_side,
+        std::vector<std::unique_ptr<slacIntf>> r_slac,
+        std::vector<std::unique_ptr<ISO15118_chargerIntf>> r_hlc,
+        std::vector<std::unique_ptr<isolation_monitorIntf>> r_imd,
+        std::vector<std::unique_ptr<over_voltage_monitorIntf>> r_over_voltage_monitor,
+        std::vector<std::unique_ptr<power_supply_DCIntf>> r_powersupply_DC,
+        std::vector<std::unique_ptr<kvsIntf>> r_store,
+        Conf& config,
+        RwConf& rw_config
+    ) :
         ModuleBase(info),
         mqtt(mqtt_provider),
         telemetry(telemetry),
@@ -219,7 +229,8 @@ public:
         r_powersupply_DC(std::move(r_powersupply_DC)),
         r_store(std::move(r_store)),
         config(config),
-        rw_config(rw_config){};
+        rw_config(rw_config)
+    {};
 
     Everest::MqttProvider& mqtt;
     Everest::TelemetryProvider& telemetry;
@@ -304,6 +315,22 @@ public:
     bool fake_dc_enabled{false};
 
     std::atomic_bool sae_bidi_active{false};
+
+    // EVSEID to use in ISO 15118 HLC sessions.
+    //
+    // pending_evse_id: set by OCPP (via set_evse_id) when the CSMS updates ConnectorEvseIds
+    //   (OCPP 1.6) or ISO15118EvseId (OCPP 2.0.1). Absent means no OCPP-provided value is
+    //   configured; the static config.evse_id fallback will be used.
+    //
+    // session_evse_id: snapshotted from pending_evse_id (or config.evse_id) at session start
+    //   and held constant for the entire session lifetime. Initialised to config.evse_id at
+    //   module startup so it is valid before any session begins.
+    std::optional<std::string> pending_evse_id;
+    std::string session_evse_id;
+
+    // SAE J2847/2 bidi mode, derived from config once at startup and used when
+    // calling call_setup() on CarPluggedIn to re-push the EVSEID to EvseV2G.
+    types::iso15118::SaeJ2847BidiMode hlc_sae_mode{types::iso15118::SaeJ2847BidiMode::None};
 
     void ready_to_start_charging();
 
@@ -623,6 +650,7 @@ private:
     std::mutex hlc_ac_parameters_mutex;
     void update_hlc_ac_parameters();
     // ev@211cfdbe-f69a-4cd6-a4ec-f8aaa3d1b6c8:v1
+
 };
 
 // ev@087e516b-124c-48df-94fb-109508c7cda9:v1

@@ -163,6 +163,7 @@ struct GenericChargePointCallbacks {
     virtual ocpp::v2::SetNetworkProfileStatusEnum
     cb_validate_network_profile(const ocpp::v2::NetworkConnectionProfile& network_connection_profile) = 0;
     virtual void cb_variable_set(const ocpp::v2::SetVariableData& set_variable_data) = 0;
+    virtual void cb_connector_evse_ids_changed(const std::string& connector_evse_ids) = 0;
     virtual void cb_waiting_for_external_ready(std::int32_t evse_id, bool ready) = 0;
 
     /// \returns the mapping loaded from the configured custom error mapping file, or nullptr when no

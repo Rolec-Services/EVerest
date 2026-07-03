@@ -72,6 +72,8 @@ struct evse_managerImplStub : public evse_managerImplBase {
     virtual types::evse_manager::SetDerAvailableResult handle_set_der_available(bool& available) {
         return types::evse_manager::SetDerAvailableResult::Accepted;
     }
+    virtual void handle_set_evse_id(std::string& evse_id) {
+    }
 };
 
 struct EvseManagerModuleAdapter : public ModuleAdapterStub {

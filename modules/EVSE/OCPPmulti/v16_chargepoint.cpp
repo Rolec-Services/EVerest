@@ -33,6 +33,7 @@ constexpr const auto CENTRAL_CONTRACT_VALIDATION_ALLOWED_VARIABLE = "CentralCont
 constexpr const auto CONNECTION_TIMEOUT_CONFIG_KEY = "ConnectionTimeOut";
 constexpr const auto CONNECTION_TIMEOUT_COMPONENT = "TxCtrlr";
 constexpr const auto CONNECTION_TIMEOUT_VARIABLE = "EVConnectionTimeOut";
+constexpr const auto CONNECTOR_EVSE_IDS_CONFIG_KEY = "ConnectorEvseIds";
 constexpr const auto ISO15118_PNC_ENABLED_CONFIG_KEY = "ISO15118PnCEnabled";
 constexpr const auto ISO15118_PNC_ENABLED_COMPONENT = "ISO15118Ctrlr";
 constexpr const auto ISO15118_PNC_ENABLED_VARIABLE = "PnCEnabled";
@@ -181,6 +182,10 @@ bool ChargePointV16::cb_enable_evse(std::int32_t ocpp_connector_id) {
 }
 
 void ChargePointV16::cb_generic_configuration_key_changed(const ocpp::v16::KeyValue& key_value) {
+    if (key_value.key == CONNECTOR_EVSE_IDS_CONFIG_KEY && key_value.value.has_value()) {
+        m_callbacks_ptr->cb_connector_evse_ids_changed(key_value.value.value().get());
+    }
+
     // convert to 2.x component/variable
     if (key_value.value) {
         ocpp::v2::SetVariableData data;
@@ -622,6 +627,10 @@ void ChargePointV16::init(init_args_t& args) {
     // clang-format on
 
     configure_callbacks();
+
+    if (const auto connector_evse_ids = get<std::string>(*m_charge_point, CONNECTOR_EVSE_IDS_CONFIG_KEY)) {
+        m_callbacks_ptr->cb_connector_evse_ids_changed(connector_evse_ids.value());
+    }
 
     if (args.charger_info) {
         m_charge_point->update_chargepoint_information(

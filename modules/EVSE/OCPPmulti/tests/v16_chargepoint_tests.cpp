@@ -237,6 +237,14 @@ TEST_F(ChargePointV16ConfigurationTest, monitoredKeyChangeStillReachesVariableSe
     EXPECT_EQ(monitored_value, "false");
 }
 
+TEST_F(ChargePointV16ConfigurationTest, connectorEvseIdsChangeIsForwarded) {
+    EXPECT_CALL(m_callbacks, cb_connector_evse_ids_changed("DE*PNX*100001,DE*PNX*100002")).Times(1);
+
+    const auto result = set_variable("OCPP16LegacyCtrlr", "ConnectorEvseIds", "DE*PNX*100001,DE*PNX*100002");
+
+    EXPECT_EQ(result.attributeStatus, ocpp::v2::SetVariableStatusEnum::Accepted);
+}
+
 TEST_F(ChargePointV16ConfigurationTest, readOnlyKeyBackedVariableIsWritable) {
     std::optional<std::string> monitored_value;
     m_chargepoint.register_variable_listener({"InternalCtrlr"}, {"ChargePointModel"},

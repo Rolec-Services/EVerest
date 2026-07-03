@@ -11,6 +11,7 @@
 //   pause_charging:                        <used>
 //   reserve:
 //   resume_charging:
+//   set_evse_id:                           <used>
 //   set_plug_and_charge_configuration:     <used>
 //   stop_transaction:                      <used>
 //   update_allowed_energy_transfer_modes:  <used>
@@ -351,6 +352,35 @@ TEST_F(GenericOcppRequiresTester, callSetPlugAndChargeConfiguration) {
         EXPECT_EQ(received_0[i], expected[i]);
         EXPECT_EQ(received_1[i], expected[i]);
     }
+}
+
+TEST_F(GenericOcppRequiresTester, setConnectorEvseIdsRoutesByOcppConnector) {
+    std::vector<json> received_0;
+    std::vector<json> received_1;
+    interfaces->subscribe_var(
+        "evse_manager", "call_set_evse_id", 0,
+        [&received_0](const auto&, const auto&, const auto& data) { received_0.push_back(data); });
+    interfaces->subscribe_var(
+        "evse_manager", "call_set_evse_id", 1,
+        [&received_1](const auto&, const auto&, const auto& data) { received_1.push_back(data); });
+
+    ocpp->cb_connector_evse_ids_changed("DE*PNX*100001,DE*PNX*100002");
+
+    ASSERT_EQ(received_0.size(), 1);
+    EXPECT_EQ(received_0.front(), R"({"evse_id":"DE*PNX*100001"})"_json);
+    ASSERT_EQ(received_1.size(), 1);
+    EXPECT_EQ(received_1.front(), R"({"evse_id":"DE*PNX*100002"})"_json);
+}
+
+TEST_F(GenericOcppRequiresTester, setConnectorEvseIdsSkipsInvalidAndUnmappedEntries) {
+    std::vector<json> received;
+    interfaces->subscribe_var("evse_manager", "call_set_evse_id",
+                              [&received](const auto&, const auto&, const auto& data) { received.push_back(data); });
+
+    ocpp->cb_connector_evse_ids_changed("DE*PNX*100001,short,DE*PNX*100003");
+
+    ASSERT_EQ(received.size(), 1);
+    EXPECT_EQ(received.front(), R"({"evse_id":"DE*PNX*100001"})"_json);
 }
 
 TEST_F(GenericOcppRequiresTester, callStopTransaction) {

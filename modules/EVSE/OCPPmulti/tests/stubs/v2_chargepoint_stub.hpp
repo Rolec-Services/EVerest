@@ -222,6 +222,7 @@ struct GenericChargePointCallbacksMock : public ocpp_multi::GenericChargePointCa
     MOCK_METHOD(ocpp::v2::SetNetworkProfileStatusEnum, cb_validate_network_profile,
                 (const ocpp::v2::NetworkConnectionProfile& network_connection_profile), (override));
     MOCK_METHOD(void, cb_variable_set, (const ocpp::v2::SetVariableData& set_variable_data), (override));
+    MOCK_METHOD(void, cb_connector_evse_ids_changed, (const std::string& connector_evse_ids), (override));
     MOCK_METHOD(void, cb_waiting_for_external_ready, (std::int32_t evse_id, bool ready), (override));
 
     MOCK_METHOD(std::shared_ptr<const ocpp_module_common::custom_error_mapping::CustomFileErrorMapping>,
