@@ -23,7 +23,6 @@
 #include <ocpp/v2/messages/SignCertificate.hpp>
 
 constexpr std::int32_t minimum_cert_signing_wait_time_seconds = 10;
-
 namespace ocpp::v2 {
 
 namespace {
