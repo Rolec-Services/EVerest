@@ -79,11 +79,13 @@ public:
     virtual int getMaxMessageSize() = 0;
     virtual int getMaxIncomingMessageSize() = 0;
 
+    virtual std::int32_t getClientCertificateExpireCheckIntervalSeconds() = 0;
     virtual std::int32_t getMaxCompositeScheduleDuration() = 0;
     virtual std::int32_t getOcspRequestInterval() = 0;
     virtual std::int32_t getRetryBackoffRandomRange() = 0;
     virtual std::int32_t getRetryBackoffRepeatTimes() = 0;
     virtual std::int32_t getRetryBackoffWaitMinimum() = 0;
+    virtual std::int32_t getV2GCertificateExpireCheckIntervalSeconds() = 0;
     virtual std::int32_t getWaitForStopTransactionsOnResetTimeout() = 0;
     virtual std::int32_t getWebsocketPongTimeout() = 0;
 
@@ -129,6 +131,7 @@ public:
     virtual KeyValue getLogRotationKeyValue() = 0;
     virtual KeyValue getLogRotationMaximumFileCountKeyValue() = 0;
     virtual KeyValue getLogRotationMaximumFileSizeKeyValue() = 0;
+    virtual KeyValue getClientCertificateExpireCheckIntervalSecondsKeyValue() = 0;
     virtual KeyValue getMaxCompositeScheduleDurationKeyValue() = 0;
     virtual KeyValue getMaxMessageSizeKeyValue() = 0;
     virtual KeyValue getMaxIncomingMessageSizeKeyValue() = 0;
@@ -143,6 +146,7 @@ public:
     virtual KeyValue getSupportedCiphers13KeyValue() = 0;
     virtual KeyValue getSupportedMeasurandsKeyValue() = 0;
     virtual KeyValue getUseSslDefaultVerifyPathsKeyValue() = 0;
+    virtual KeyValue getV2GCertificateExpireCheckIntervalSecondsKeyValue() = 0;
     virtual KeyValue getVerifyCsmsAllowWildcardsKeyValue() = 0;
     virtual KeyValue getVerifyCsmsCommonNameKeyValue() = 0;
     virtual KeyValue getWaitForStopTransactionsOnResetTimeoutKeyValue() = 0;

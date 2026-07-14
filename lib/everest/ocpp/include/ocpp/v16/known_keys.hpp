@@ -67,6 +67,7 @@ namespace ocpp::v16::keys {
     mapping(ChargePointModel, ChargePointModel) \
     mapping(ChargePointSerialNumber, ChargePointSerialNumber) \
     mapping(ChargePointVendor, ChargePointVendor) \
+    mapping(ClientCertificateExpireCheckIntervalSeconds, ClientCertificateExpireCheckIntervalSeconds) \
     mapping(FirmwareVersion, FirmwareVersion) \
     mapping(ICCID, ICCID) \
     mapping(IFace, IFace) \
@@ -111,6 +112,7 @@ namespace ocpp::v16::keys {
     mapping(MaxIncomingMessageSize, MaxIncomingMessageSize) \
     mapping(TLSKeylogFile, TLSKeylogFile) \
     mapping(EnableTLSKeylog, EnableTLSKeylog) \
+    mapping(V2GCertificateExpireCheckIntervalSeconds, V2GCertificateExpireCheckIntervalSeconds) \
     mapping(RetryBackoffWaitMinimum, RetryBackOffWaitMinimum)
 
 // ============================================================================
@@ -257,6 +259,7 @@ namespace ocpp::v16::keys {
     key(Internal, ChargePointModel) \
     key(Internal, ChargePointSerialNumber) \
     key(Internal, ChargePointVendor) \
+    key(Internal, ClientCertificateExpireCheckIntervalSeconds) \
     key(Internal, ConnectorEvseIds) \
     key(Internal, CompositeScheduleDefaultLimitAmps) \
     key(Internal, CompositeScheduleDefaultLimitWatts) \
@@ -304,6 +307,7 @@ namespace ocpp::v16::keys {
     key(Internal, UseSslDefaultVerifyPaths) \
     key(Internal, UseTPM) \
     key(Internal, UseTPMSeccLeafCertificate) \
+    key(Internal, V2GCertificateExpireCheckIntervalSeconds) \
     key(Internal, VerifyCsmsAllowWildcards) \
     key(Internal, VerifyCsmsCommonName) \
     key(Internal, WaitForStopTransactionsOnResetTimeout) \
