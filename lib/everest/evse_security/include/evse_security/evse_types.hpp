@@ -28,6 +28,7 @@ enum class CaCertificateType {
     MO,
     CSMS,
     MF,
+    REMOTE,
 };
 
 enum class LeafCertificateType {
@@ -37,6 +38,7 @@ enum class LeafCertificateType {
     MF,
     MO,
     V2G20, ///< ISO 15118-20 SECC leaf (TLS 1.3, secp521r1 / ED448), same directories and V2G root bundle as V2G
+    REMOTE,
 };
 
 enum class CertificateType {
@@ -45,6 +47,7 @@ enum class CertificateType {
     CSMSRootCertificate,
     V2GCertificateChain,
     MFRootCertificate,
+    REMOTERootCertificate,
 };
 
 enum class HashAlgorithm {

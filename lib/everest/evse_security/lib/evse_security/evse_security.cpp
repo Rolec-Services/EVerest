@@ -79,6 +79,9 @@ std::vector<CaCertificateType> get_ca_certificate_types(const std::vector<Certif
         if (certificate_type == CertificateType::MFRootCertificate) {
             ca_certificate_types.push_back(CaCertificateType::MF);
         }
+        if (certificate_type == CertificateType::REMOTERootCertificate) {
+            ca_certificate_types.push_back(CaCertificateType::REMOTE);
+        }
     }
     return ca_certificate_types;
 }
@@ -93,6 +96,8 @@ CertificateType get_certificate_type(const CaCertificateType ca_certificate_type
         return CertificateType::CSMSRootCertificate;
     case CaCertificateType::MF:
         return CertificateType::MFRootCertificate;
+    case CaCertificateType::REMOTE:
+        return CertificateType::REMOTERootCertificate;
     default:
         throw std::runtime_error("Could not convert CaCertificateType to CertificateType");
     }
@@ -355,6 +360,8 @@ EvseSecurity::EvseSecurity(const FilePaths& file_paths, const std::optional<std:
         file_paths.directories.csms_leaf_key_directory,
         file_paths.directories.secc_leaf_cert_directory,
         file_paths.directories.secc_leaf_key_directory,
+        file_paths.directories.remote_leaf_cert_directory,
+        file_paths.directories.remote_leaf_key_directory,
     };
 
     for (const auto& path : dirs) {
@@ -370,7 +377,8 @@ EvseSecurity::EvseSecurity(const FilePaths& file_paths, const std::optional<std:
     }
 
     for (const auto& path :
-         {file_paths.directories.csms_leaf_key_directory, file_paths.directories.secc_leaf_key_directory}) {
+         {file_paths.directories.csms_leaf_key_directory, file_paths.directories.secc_leaf_key_directory,
+          file_paths.directories.remote_leaf_key_directory}) {
         std::error_code ec;
         fs::permissions(path, fs::perms::owner_all, fs::perm_options::replace, ec);
         if (ec) {
@@ -383,6 +391,7 @@ EvseSecurity::EvseSecurity(const FilePaths& file_paths, const std::optional<std:
     this->ca_bundle_path_map[CaCertificateType::MF] = file_paths.mf_ca_bundle;
     this->ca_bundle_path_map[CaCertificateType::MO] = file_paths.mo_ca_bundle;
     this->ca_bundle_path_map[CaCertificateType::V2G] = file_paths.v2g_ca_bundle;
+    this->ca_bundle_path_map[CaCertificateType::REMOTE] = file_paths.remote_ca_bundle;
 
     for (const auto& pair : this->ca_bundle_path_map) {
         if (!fs::exists(pair.second)) {
@@ -411,7 +420,8 @@ EvseSecurity::EvseSecurity(const FilePaths& file_paths, const std::optional<std:
     // invisible to all filesystem-driven GC logic.
 #ifdef USING_CUSTOM_PROVIDER
     PKCS11Helper::delete_hsm_orphaned_keys(
-        {this->directories.csms_leaf_key_directory, this->directories.secc_leaf_key_directory});
+        {this->directories.csms_leaf_key_directory, this->directories.secc_leaf_key_directory,
+         this->directories.remote_leaf_key_directory});
 #endif
 
     // Start GC timer
@@ -570,7 +580,7 @@ DeleteResult EvseSecurity::delete_certificate(const CertificateHashData& certifi
     }
 
     // Collect all the leaf chains
-    for (const auto& leaf_certificate_type : {LeafCertificateType::V2G, LeafCertificateType::CSMS}) {
+    for (const auto& leaf_certificate_type : {LeafCertificateType::V2G, LeafCertificateType::CSMS, LeafCertificateType::REMOTE}) {
         fs::path leaf_certificate_path;
         fs::path leaf_certificate_key;
 
@@ -580,6 +590,9 @@ DeleteResult EvseSecurity::delete_certificate(const CertificateHashData& certifi
         } else if (leaf_certificate_type == LeafCertificateType::V2G) {
             leaf_certificate_path = this->directories.secc_leaf_cert_directory;
             leaf_certificate_key = this->directories.secc_leaf_key_directory;
+        } else if (leaf_certificate_type == LeafCertificateType::REMOTE) {
+            leaf_certificate_path = this->directories.remote_leaf_cert_directory;
+            leaf_certificate_key = this->directories.remote_leaf_key_directory;
         }
 
         if (leaf_certificate_path.empty() || leaf_certificate_key.empty()) {
@@ -600,6 +613,8 @@ DeleteResult EvseSecurity::delete_certificate(const CertificateHashData& certifi
             root_load = CaCertificateType::V2G;
         } else if (csms) {
             root_load = CaCertificateType::CSMS;
+        } else if (leaf_certificate_type == LeafCertificateType::REMOTE) {
+            root_load = CaCertificateType::REMOTE;
         } else {
             throw std::runtime_error("Leaf root type load invalid, should never happen!");
         }
@@ -756,8 +771,11 @@ InstallCertificateResult EvseSecurity::update_leaf_certificate(const std::string
     } else if (is_secc_leaf_type(certificate_type)) {
         cert_path = this->directories.secc_leaf_cert_directory;
         key_path = this->directories.secc_leaf_key_directory;
+    } else if (certificate_type == LeafCertificateType::REMOTE) {
+        cert_path = this->directories.remote_leaf_cert_directory;
+        key_path = this->directories.remote_leaf_key_directory;
     } else {
-        EVLOG_error << "Attempt to update leaf certificate for non CSMS/V2G/V2G20 certificate!";
+        EVLOG_error << "Attempt to update leaf certificate for unsupported certificate type";
         return InstallCertificateResult::WriteError;
     }
 
@@ -1476,6 +1494,8 @@ void EvseSecurity::certificate_signing_request_failed(const std::string& csr, Le
         key_dir = this->directories.csms_leaf_key_directory;
     } else if (certificate_type == LeafCertificateType::V2G) {
         key_dir = this->directories.secc_leaf_key_directory;
+    } else if (certificate_type == LeafCertificateType::REMOTE) {
+        key_dir = this->directories.remote_leaf_key_directory;
     } else {
         EVLOG_warning << "CSR failed for unsupported certificate type";
         return;
@@ -1555,8 +1575,10 @@ GetCertificateSignRequestResult EvseSecurity::generate_certificate_signing_reque
         key_path = this->directories.csms_leaf_key_directory / file_name;
     } else if (is_secc_leaf_type(certificate_type)) {
         key_path = this->directories.secc_leaf_key_directory / file_name;
+    } else if (certificate_type == LeafCertificateType::REMOTE) {
+        key_path = this->directories.remote_leaf_key_directory / file_name;
     } else {
-        EVLOG_error << "Generate CSR for non CSMS/V2G/V2G20 leafs!";
+        EVLOG_error << "Generate CSR for unsupported leaf certificate type";
 
         GetCertificateSignRequestResult result{};
         result.status = GetCertificateSignRequestStatus::InvalidRequestedType;
@@ -1638,6 +1660,8 @@ GetCertificateSignRequestResult EvseSecurity::generate_certificate_signing_reque
                     fs::path cert_dir;
                     if (certificate_type == LeafCertificateType::CSMS) {
                         cert_dir = this->directories.csms_leaf_cert_directory;
+                    } else if (certificate_type == LeafCertificateType::REMOTE) {
+                        cert_dir = this->directories.remote_leaf_cert_directory;
                     } else {
                         cert_dir = this->directories.secc_leaf_cert_directory;
                     }
@@ -1770,8 +1794,12 @@ EvseSecurity::get_full_leaf_certificate_info_internal(const CertificateQueryPara
         key_dir = this->directories.secc_leaf_key_directory;
         cert_dir = this->directories.secc_leaf_cert_directory;
         root_type = CaCertificateType::V2G;
+    } else if (certificate_type == LeafCertificateType::REMOTE) {
+        key_dir = this->directories.remote_leaf_key_directory;
+        cert_dir = this->directories.remote_leaf_cert_directory;
+        root_type = CaCertificateType::REMOTE;
     } else {
-        EVLOG_warning << "Rejected attempt to retrieve non CSMS/V2G/V2G20 key pair";
+        EVLOG_warning << "Rejected attempt to retrieve unsupported key pair";
         result.status = GetCertificateInfoStatus::Rejected;
         return result;
     }
@@ -2379,6 +2407,9 @@ EvseSecurity::verify_certificate_internal(const std::string& certificate_chain,
         case LeafCertificateType::MO:
             ca_certificate_types.insert(CaCertificateType::MO);
             break;
+        case LeafCertificateType::REMOTE:
+            ca_certificate_types.insert(CaCertificateType::REMOTE);
+            break;
         default:
             EVLOG_warning << "Unknown LeafCertificateType provided. Skipping.";
             break;
@@ -2486,6 +2517,8 @@ void EvseSecurity::garbage_collect() {
                             CaCertificateType::CSMS);
     leaf_paths.emplace_back(this->directories.secc_leaf_cert_directory, this->directories.secc_leaf_key_directory,
                             CaCertificateType::V2G);
+    leaf_paths.emplace_back(this->directories.remote_leaf_cert_directory, this->directories.remote_leaf_key_directory,
+                            CaCertificateType::REMOTE);
 
     // Delete certificates first, give the option to cleanup the dangling keys afterwards
     std::set<fs::path> invalid_certificate_files;
@@ -2655,12 +2688,13 @@ void EvseSecurity::garbage_collect() {
     std::set<fs::path> invalid_ocsp_files;
 
     // Delete all non-owned OCSP data
-    for (const auto& leaf_certificate_path :
-         {directories.secc_leaf_cert_directory, directories.csms_leaf_cert_directory}) {
+    for (const auto& leaf_certificate_path : {directories.secc_leaf_cert_directory, directories.csms_leaf_cert_directory,
+                                              directories.remote_leaf_cert_directory}) {
         try {
             const bool secc = (leaf_certificate_path == directories.secc_leaf_cert_directory);
             const bool csms = (leaf_certificate_path == directories.csms_leaf_cert_directory) ||
                               (directories.csms_leaf_cert_directory == directories.secc_leaf_cert_directory);
+            const bool remote = (leaf_certificate_path == directories.remote_leaf_cert_directory);
 
             CaCertificateType load; // NOLINT(cppcoreguidelines-init-variables): initialized below, or throw
 
@@ -2668,6 +2702,8 @@ void EvseSecurity::garbage_collect() {
                 load = CaCertificateType::V2G;
             } else if (csms) {
                 load = CaCertificateType::CSMS;
+            } else if (remote) {
+                load = CaCertificateType::REMOTE;
             } else {
                 throw CertificateLoadException("No compatible certificate type selected to load");
             }
@@ -2769,6 +2805,8 @@ bool EvseSecurity::is_filesystem_full() {
     key_pairs.push_back(directories.csms_leaf_key_directory);
     key_pairs.push_back(directories.secc_leaf_cert_directory);
     key_pairs.push_back(directories.secc_leaf_key_directory);
+    key_pairs.push_back(directories.remote_leaf_cert_directory);
+    key_pairs.push_back(directories.remote_leaf_key_directory);
 
     for (const auto& directory : key_pairs) {
         if (fs::is_regular_file(directory)) {

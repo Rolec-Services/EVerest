@@ -456,6 +456,7 @@ enum class CaCertificateType {
     MO,
     CSMS,
     MF,
+    REMOTE,
     OEM
 };
 
@@ -591,6 +592,7 @@ enum class CertificateType {
     CSMSRootCertificate,
     V2GCertificateChain,
     MFRootCertificate,
+    REMOTERootCertificate,
     OEMRootCertificate,
 };
 
@@ -651,7 +653,8 @@ enum class CertificateSigningUseEnum {
     ChargingStationCertificate,
     V2GCertificate,
     ManufacturerCertificate,
-    V2G20Certificate
+    V2G20Certificate,
+    RemoteCertificate
 };
 
 namespace conversions {
@@ -721,7 +724,8 @@ enum class LeafCertificateType {
     V2G,  // Vehicle to grid, ISO 15118-2 SECC leaf
     MF,   // Manufacturer
     MO,   // Mobility Operator
-    V2G20 // Vehicle to grid, ISO 15118-20 SECC leaf (OCPP 2.1 V2G20Certificate)
+    V2G20, // Vehicle to grid, ISO 15118-20 SECC leaf (OCPP 2.1 V2G20Certificate)
+    REMOTE // Remote Operator
 };
 
 namespace conversions {
