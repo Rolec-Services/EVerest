@@ -14,3 +14,6 @@ __pycache__/
 *.orig
 *.rej
 docs/source/conf.py
+#Yocto
+oe-logs
+oe-workdir
