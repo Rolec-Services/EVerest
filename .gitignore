@@ -18,3 +18,7 @@ __pycache__/
 *.orig
 *.rej
 CLAUDE.local.md
+docs/source/conf.py
+#Yocto
+oe-logs
+oe-workdir
