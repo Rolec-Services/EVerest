@@ -1,4 +1,16 @@
 
+# Rolec EVerest
+
+This repo forks EVerest to add changes and functionality for Rolec charge points.
+
+Changes include:
+- Modifications to evse_security to add support for hardware-protected key usage/management.
+- Various tweaks to libocpp and OCPP modules for ISO 15118 compliance.
+- Adds the ability to change the read/write status of some OCPP configuration keys.
+- Adds support for Rolec HMIs.
+
+Original readme follows...
+
 ![Alt text](docs/images/everest_horizontal-color.svg)
 
 [![OpenSSF Best Practices](https://bestpractices.coreinfrastructure.org/projects/6739/badge)](https://bestpractices.coreinfrastructure.org/projects/6739)
