@@ -103,5 +103,10 @@ types::evse_manager::SetDerAvailableResult evse_managerImpl::handle_set_der_avai
     return types::evse_manager::SetDerAvailableResult::Accepted;
 }
 
+void evse_managerImpl::handle_set_evse_id(std::string& evse_id) {
+    // Simulator has no ISO 15118 stack; the id is accepted and ignored.
+    (void)evse_id;
+}
+
 } // namespace evse
 } // namespace module

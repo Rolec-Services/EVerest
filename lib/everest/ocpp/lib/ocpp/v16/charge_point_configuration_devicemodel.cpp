@@ -2009,11 +2009,11 @@ std::int32_t ChargePointConfigurationDeviceModel::getMaxCompositeScheduleDuratio
 }
 
 std::int32_t ChargePointConfigurationDeviceModel::getClientCertificateExpireCheckIntervalSeconds() {
-    return get_value<std::int32_t>(*storage, keys::valid_keys::ClientCertificateExpireCheckIntervalSeconds);
+    return get_value<std::int32_t>(*storage, resolver, keys::valid_keys::ClientCertificateExpireCheckIntervalSeconds);
 }
 
 std::int32_t ChargePointConfigurationDeviceModel::getV2GCertificateExpireCheckIntervalSeconds() {
-    return get_value<std::int32_t>(*storage, keys::valid_keys::V2GCertificateExpireCheckIntervalSeconds);
+    return get_value<std::int32_t>(*storage, resolver, keys::valid_keys::V2GCertificateExpireCheckIntervalSeconds);
 }
 
 std::int32_t ChargePointConfigurationDeviceModel::getOcspRequestInterval() {
@@ -2263,11 +2263,11 @@ KeyValue ChargePointConfigurationDeviceModel::getMaxCompositeScheduleDurationKey
 }
 
 KeyValue ChargePointConfigurationDeviceModel::getClientCertificateExpireCheckIntervalSecondsKeyValue() {
-    return get_key_value(*storage, keys::valid_keys::ClientCertificateExpireCheckIntervalSeconds);
+    return get_key_value(*storage, resolver, keys::valid_keys::ClientCertificateExpireCheckIntervalSeconds);
 }
 
 KeyValue ChargePointConfigurationDeviceModel::getV2GCertificateExpireCheckIntervalSecondsKeyValue() {
-    return get_key_value(*storage, keys::valid_keys::V2GCertificateExpireCheckIntervalSeconds);
+    return get_key_value(*storage, resolver, keys::valid_keys::V2GCertificateExpireCheckIntervalSeconds);
 }
 
 KeyValue ChargePointConfigurationDeviceModel::getMaxMessageSizeKeyValue() {

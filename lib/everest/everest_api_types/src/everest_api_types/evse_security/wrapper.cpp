@@ -77,6 +77,9 @@ CaCertificateType_External to_external_api(CaCertificateType_Internal const& val
         return TarT::CSMS;
     case SrcT::MF:
         return TarT::MF;
+    case SrcT::REMOTE:
+        throw std::out_of_range(
+            "CaCertificateType::REMOTE has no everest API V1_0 representation");
     }
     throw std::out_of_range(
         "Unexpected value for everest::lib::API::V1_0::types::evse_security::CaCertificateType_Internal");
@@ -115,6 +118,9 @@ LeafCertificateType_External to_external_api(LeafCertificateType_Internal const&
         return TarT::MO;
     case SrcT::V2G20:
         return TarT::V2G20;
+    case SrcT::REMOTE:
+        throw std::out_of_range(
+            "LeafCertificateType::REMOTE has no everest API V1_0 representation");
     }
     throw std::out_of_range(
         "Unexpected value for everest::lib::API::V1_0::types::evse_security::LeafCertificateType_Internal");
