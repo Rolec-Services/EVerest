@@ -55,7 +55,8 @@
       "variable_name": "Entries",
       "characteristics": {
         "supportsMonitoring": true,
-        "dataType": "integer"
+        "dataType": "integer",
+        "maxLimit": 42
       },
       "attributes": [
         {

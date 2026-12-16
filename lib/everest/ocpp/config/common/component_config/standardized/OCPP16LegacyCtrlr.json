@@ -102,7 +102,7 @@
             ],
             "description": "Comma-separated list of supported OCPP feature profiles",
             "type": "string",
-            "default": "Core"
+            "default": "Core,FirmwareManagement,RemoteTrigger,Reservation,LocalAuthListManagement,SmartCharging"
         },
         "SupportedFeatureProfilesMaxLength": {
             "variable_name": "SupportedFeatureProfilesMaxLength",
@@ -278,7 +278,7 @@
             ],
             "description": "Whether ISO 15118 certificate management via DataTransfer is supported",
             "type": "boolean",
-            "default": false
+            "default": true
         },
         "DefaultPrice": {
             "variable_name": "DefaultPrice",
